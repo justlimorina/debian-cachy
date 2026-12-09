@@ -1,92 +1,116 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-# CachyOS/linux repo branch (contains fully patched kernel source)
-CACHY_BRANCH="${1:-7.2}"
+CACHY_TAG="${1:-}"
 SCHEDULER="${2:-bore}"
 LOCALVER="${3:--cachyos}"
 
+if [ -z "$CACHY_TAG" ]; then
+    CACHY_TAG=$(curl -fsSL "https://api.github.com/repos/CachyOS/linux/releases?per_page=30" \
+        | jq -r '.[].tag_name | select(test("^cachyos-[0-9]+\\.[0-9]+\\.[0-9]+-[0-9]+$"))' \
+        | sort -V \
+        | tail -n 1)
+fi
+
+if [[ ! "$CACHY_TAG" =~ ^cachyos-([0-9]+\.[0-9]+) ]]; then
+    echo "Invalid CachyOS release tag: $CACHY_TAG (expected e.g. cachyos-7.3.8-1)" >&2
+    exit 1
+fi
+MAJOR_VER="${BASH_REMATCH[1]}"
+
+case "$SCHEDULER" in
+    bore|eevdf) ;;
+    *)
+        echo "Unsupported scheduler: $SCHEDULER (expected: bore or eevdf)" >&2
+        exit 1
+        ;;
+esac
+
 echo "=========================================="
 echo " Building CachyOS Kernel for Debian"
-echo " CachyOS Branch: $CACHY_BRANCH"
-echo " Scheduler:      $SCHEDULER"
-echo " Suffix:         $LOCALVER"
+echo " Release Tag: $CACHY_TAG (Linux $MAJOR_VER)"
+echo " Scheduler:   $SCHEDULER"
+echo " Suffix:      $LOCALVER"
 echo "=========================================="
 
-# 1. Clone CachyOS pre-patched kernel source
-# CachyOS/linux repo contains the FULL kernel source with ALL patches already applied.
-# Using shallow clone (--depth 1) to grab only the latest commit — fast and reliable.
-echo "[1/4] Cloning CachyOS pre-patched kernel source (branch: $CACHY_BRANCH)..."
-git clone --depth 1 -b "$CACHY_BRANCH" https://github.com/CachyOS/linux.git kernel-src
+echo "[1/4] Downloading CachyOS kernel source ($CACHY_TAG)..."
+rm -rf kernel-src
+mkdir -p kernel-src
+curl -fsSL "https://github.com/CachyOS/linux/releases/download/${CACHY_TAG}/${CACHY_TAG}.tar.gz" \
+    | tar -xz --strip-components=1 -C kernel-src
 
 cd kernel-src
 
-# 2. Configure kernel
-echo "[2/4] Setting up kernel configuration..."
-if [ -f "../../config/custom.config" ]; then
-    echo "Using custom config from config/custom.config..."
-    cp ../../config/custom.config .config
-else
-    # Start from kernel defconfig (guaranteed compatible with runner GCC)
-    echo "Generating base defconfig..."
-    make defconfig
+if [ "$SCHEDULER" = "bore" ]; then
+    echo "Applying BORE scheduler patch for Linux $MAJOR_VER..."
+    curl -fsSL "https://raw.githubusercontent.com/CachyOS/kernel-patches/master/${MAJOR_VER}/sched/0001-bore-cachy.patch" \
+        | patch -Np1
+fi
 
-    # Layer CachyOS performance features on top
-    echo "Applying CachyOS performance options..."
+echo "[2/4] Setting up CachyOS kernel configuration..."
+curl -fsSL "https://raw.githubusercontent.com/CachyOS/linux-cachyos/master/linux-cachyos/config" -o .config
 
-    # --- CPU Scheduler: BORE ---
-    ./scripts/config --enable CONFIG_SCHED_BORE 2>/dev/null || true
+./scripts/config \
+    -e CACHY \
+    -d HZ_300 \
+    -e HZ_1000 \
+    --set-val HZ 1000 \
+    -m TCP_CONG_CUBIC \
+    -d DEFAULT_CUBIC \
+    -e TCP_CONG_BBR \
+    -e DEFAULT_BBR \
+    --set-str DEFAULT_TCP_CONG bbr \
+    -m NET_SCH_FQ_CODEL \
+    -e NET_SCH_FQ \
+    -d DEFAULT_FQ_CODEL \
+    -e DEFAULT_FQ \
+    -d RUST \
+    -d DEBUG_INFO \
+    -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+    -d DEBUG_INFO_DWARF4 \
+    -d DEBUG_INFO_DWARF5 \
+    -d DEBUG_INFO_BTF \
+    -d DEBUG_INFO_BTF_MODULES \
+    -e DEBUG_INFO_NONE \
+    --set-str SYSTEM_TRUSTED_KEYS "" \
+    --set-str SYSTEM_REVOCATION_KEYS ""
 
-    # --- Network: BBRv3 ---
-    ./scripts/config --enable CONFIG_TCP_CONG_BBR
-    ./scripts/config --set-str CONFIG_DEFAULT_TCP_CONG "bbr"
-
-    # --- CPU Performance ---
-    ./scripts/config --enable CONFIG_X86_AMD_PSTATE 2>/dev/null || true
-    ./scripts/config --enable CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL 2>/dev/null || true
-    ./scripts/config --enable CONFIG_HZ_1000
-    ./scripts/config --set-val CONFIG_HZ 1000
-    ./scripts/config --enable CONFIG_PREEMPT
-    ./scripts/config --enable CONFIG_PREEMPT_DYNAMIC 2>/dev/null || true
-    ./scripts/config --enable CONFIG_NO_HZ_FULL
-
-    # --- Memory Management ---
-    ./scripts/config --enable CONFIG_LRU_GEN 2>/dev/null || true
-    ./scripts/config --enable CONFIG_LRU_GEN_ENABLED 2>/dev/null || true
-    ./scripts/config --enable CONFIG_ZSWAP
-    ./scripts/config --enable CONFIG_ZSWAP_DEFAULT_ON 2>/dev/null || true
-    ./scripts/config --enable CONFIG_ZRAM
-    ./scripts/config --enable CONFIG_ZSMALLOC
-
-    # --- Futex / Wine / Gaming ---
-    ./scripts/config --enable CONFIG_FUTEX
-    ./scripts/config --enable CONFIG_FUTEX_PI
-
-    # --- Disable features incompatible with GitHub Actions runner ---
-    ./scripts/config --disable CONFIG_RUST
-    ./scripts/config --disable CONFIG_DEBUG_INFO
-    ./scripts/config --disable CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT
-    ./scripts/config --disable CONFIG_DEBUG_INFO_DWARF4
-    ./scripts/config --disable CONFIG_DEBUG_INFO_DWARF5
-    ./scripts/config --enable CONFIG_DEBUG_INFO_NONE
-    ./scripts/config --disable CONFIG_DEBUG_INFO_BTF
-    ./scripts/config --set-str CONFIG_SYSTEM_TRUSTED_KEYS ""
-    ./scripts/config --set-str CONFIG_SYSTEM_REVOCATION_KEYS ""
+if [ "$SCHEDULER" = "bore" ]; then
+    ./scripts/config -e SCHED_BORE
 fi
 
 make olddefconfig
 
-# 3. Build .deb packages
-echo "[3/4] Compiling kernel and packaging .deb files..."
-make -j$(nproc) bindeb-pkg LOCALVERSION="$LOCALVER" DPKG_FLAGS="-d"
+for pattern in \
+    '^CONFIG_BLK_DEV_NVME=[ym]$' \
+    '^CONFIG_TCP_CONG_BBR=y$' \
+    '^CONFIG_DEFAULT_TCP_CONG="bbr"$' \
+    '^CONFIG_HZ_1000=y$' \
+    '^CONFIG_DEBUG_INFO_NONE=y$'
+do
+    if ! grep -Eq "$pattern" .config; then
+        echo "Config check failed: missing $pattern" >&2
+        exit 1
+    fi
+done
 
-# 4. Move generated deb packages to workspace root
-echo "[4/4] Moving generated .deb files..."
+if [ "$SCHEDULER" = "bore" ]; then
+    if ! grep -q '^CONFIG_SCHED_BORE=y$' .config; then
+        echo "Config check failed: missing CONFIG_SCHED_BORE=y" >&2
+        exit 1
+    fi
+elif grep -q '^CONFIG_SCHED_BORE=y$' .config; then
+    echo "Config check failed: unexpected CONFIG_SCHED_BORE=y for $SCHEDULER" >&2
+    exit 1
+fi
+
+echo "[3/4] Compiling kernel and packaging .deb files..."
+make -j"$(nproc)" bindeb-pkg LOCALVERSION="$LOCALVER" DPKG_FLAGS="-d"
+
+echo "[4/4] Verifying generated .deb files..."
 cd ..
-mv *.deb ../ 2>/dev/null || true
+ls -lh ./*.deb
 
 echo "=========================================="
 echo " Build Completed Successfully!"
 echo "=========================================="
-cd ..
-ls -lh *.deb

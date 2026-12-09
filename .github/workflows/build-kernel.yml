@@ -3,20 +3,23 @@ name: Build Debian CachyOS Kernel
 on:
   workflow_dispatch:
     inputs:
-      cachy_branch:
-        description: 'CachyOS/linux branch (e.g., 7.2, 7.1, 6.12)'
-        required: true
-        default: '7.2'
+      cachy_tag:
+        description: 'CachyOS/linux release tag (e.g., cachyos-7.3.8-1; empty = latest stable)'
+        required: false
+        default: ''
       scheduler:
-        description: 'CPU Scheduler (bore, eevdf)'
+        description: 'CPU Scheduler'
+        type: choice
         required: true
         default: 'bore'
+        options:
+          - bore
+          - eevdf
       localversion:
         description: 'Kernel Suffix'
         required: true
         default: '-cachyos'
   schedule:
-    # Run every Sunday at 00:00 UTC
     - cron: '0 0 * * 0'
 
 permissions:
@@ -27,9 +30,47 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Resolve Version and Check Existing Release
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.cachy_tag }}
+          INPUT_SCHEDULER: ${{ inputs.scheduler }}
+          INPUT_SUFFIX: ${{ inputs.localversion }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          SCHEDULER="${INPUT_SCHEDULER:-bore}"
+          SUFFIX="${INPUT_SUFFIX:--cachyos}"
+          if [ -n "$INPUT_TAG" ]; then
+            CACHY_TAG="$INPUT_TAG"
+          else
+            CACHY_TAG=$(gh api "repos/CachyOS/linux/releases?per_page=30" \
+              --jq '.[].tag_name | select(test("^cachyos-[0-9]+\\.[0-9]+\\.[0-9]+-[0-9]+$"))' \
+              | sort -V \
+              | tail -n 1)
+          fi
+          if [ -z "$CACHY_TAG" ]; then
+            echo "Failed to resolve CachyOS release tag" >&2
+            exit 1
+          fi
+          RELEASE_TAG="${CACHY_TAG}-${SCHEDULER}"
+          SKIP_BUILD="false"
+          if [ "$EVENT_NAME" = "schedule" ] && gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; skipping scheduled build."
+            SKIP_BUILD="true"
+          fi
+          {
+            echo "cachy_tag=$CACHY_TAG"
+            echo "scheduler=$SCHEDULER"
+            echo "suffix=$SUFFIX"
+            echo "release_tag=$RELEASE_TAG"
+            echo "skip_build=$SKIP_BUILD"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Free Disk Space on Runner
+        if: steps.meta.outputs.skip_build != 'true'
         run: |
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /usr/local/lib/android
@@ -40,62 +81,53 @@ jobs:
           df -h
 
       - name: Install Build Dependencies
+        if: steps.meta.outputs.skip_build != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
-            libncurses-dev \
+            bc \
             bison \
             flex \
             libssl-dev \
             libelf-dev \
-            libdw-dev \
-            libunwind-dev \
-            libslang2-dev \
-            liblzma-dev \
-            libiberty-dev \
-            bc \
+            zlib1g-dev \
             rsync \
-            debhelper \
             kmod \
-            git \
             cpio \
             zstd \
-            zlib1g-dev \
-            pahole \
+            debhelper \
             patch
 
       - name: Run Build Script
+        if: steps.meta.outputs.skip_build != 'true'
+        env:
+          CACHY_TAG: ${{ steps.meta.outputs.cachy_tag }}
+          SCHEDULER: ${{ steps.meta.outputs.scheduler }}
+          SUFFIX: ${{ steps.meta.outputs.suffix }}
         run: |
           chmod +x scripts/build.sh
-          BRANCH="${{ github.event.inputs.cachy_branch || '7.2' }}"
-          SCHEDULER="${{ github.event.inputs.scheduler || 'bore' }}"
-          SUFFIX="${{ github.event.inputs.localversion || '-cachyos' }}"
-          ./scripts/build.sh "$BRANCH" "$SCHEDULER" "$SUFFIX"
+          ./scripts/build.sh "$CACHY_TAG" "$SCHEDULER" "$SUFFIX"
 
       - name: Prepare Artifacts
+        if: steps.meta.outputs.skip_build != 'true'
         run: |
           mkdir -p release-pkg
-          mv *.deb release-pkg/ 2>/dev/null || true
+          mv ./*.deb release-pkg/
           ls -lh release-pkg/
 
-      - name: Create Release Tag
-        id: tag_name
-        run: |
-          TAG="v$(date +'%Y.%m.%d-%H%M')-cachyos"
-          echo "TAG_NAME=$TAG" >> $GITHUB_ENV
-
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        if: steps.meta.outputs.skip_build != 'true'
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ env.TAG_NAME }}
-          name: CachyOS Kernel Debian Build - ${{ env.TAG_NAME }}
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: CachyOS Kernel Debian Build - ${{ steps.meta.outputs.release_tag }}
           draft: false
           prerelease: false
           files: release-pkg/*.deb
           body: |
             ## 🚀 CachyOS Kernel for Debian (.deb Packages)
-            Built from CachyOS/linux pre-patched kernel source.
+            Built from official `CachyOS/linux` release `${{ steps.meta.outputs.cachy_tag }}` (`${{ steps.meta.outputs.scheduler }}` scheduler).
 
             ### 📦 Included Packages:
             - `linux-image-*.deb` - Main Linux Kernel Image
