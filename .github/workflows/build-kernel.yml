@@ -132,16 +132,16 @@ jobs:
 
             ### Packages
             - `linux-image-*.deb` — Kernel image
-            - `linux-headers-*.deb` — Kernel headers (cho DKMS / NVIDIA driver)
-            - `linux-libc-dev_*.deb` — Userspace C headers (không cần cài trên máy thông thường)
+            - `linux-headers-*.deb` — Kernel headers (required for DKMS / NVIDIA drivers)
+            - `linux-libc-dev_*.deb` — Userspace C headers (optional; not needed for normal desktop use)
 
-            ### Cài đặt trên Debian
-            Tải `linux-image-*.deb` và `linux-headers-*.deb` vào một thư mục riêng rồi chạy:
+            ### Installation on Debian
+            Download `linux-image-*.deb` and `linux-headers-*.deb` into an empty directory, then run:
             ```bash
             sudo apt install ./linux-image-*.deb ./linux-headers-*.deb
             sudo reboot
             ```
 
-            > Lưu ý: Kernel tự build không có chữ ký Secure Boot — cần tắt Secure Boot hoặc tự ký (MOK) trước khi boot.
+            > Note: This kernel is unsigned for Secure Boot — disable Secure Boot or sign it with your own MOK before booting.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
