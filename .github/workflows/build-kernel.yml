@@ -55,6 +55,7 @@ jobs:
             echo "Failed to resolve CachyOS release tag" >&2
             exit 1
           fi
+          KERNEL_VERSION="${CACHY_TAG#cachyos-}"
           RELEASE_TAG="${CACHY_TAG}-${SCHEDULER}"
           SKIP_BUILD="false"
           if [ "$EVENT_NAME" = "schedule" ] && gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
@@ -63,6 +64,7 @@ jobs:
           fi
           {
             echo "cachy_tag=$CACHY_TAG"
+            echo "kernel_version=$KERNEL_VERSION"
             echo "scheduler=$SCHEDULER"
             echo "suffix=$SUFFIX"
             echo "release_tag=$RELEASE_TAG"
@@ -121,24 +123,25 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.release_tag }}
-          name: CachyOS Kernel Debian Build - ${{ steps.meta.outputs.release_tag }}
+          name: ${{ steps.meta.outputs.kernel_version }}
           draft: false
           prerelease: false
           files: release-pkg/*.deb
           body: |
-            ## 🚀 CachyOS Kernel for Debian (.deb Packages)
-            Built from official `CachyOS/linux` release `${{ steps.meta.outputs.cachy_tag }}` (`${{ steps.meta.outputs.scheduler }}` scheduler).
+            Built from `CachyOS/linux` release `${{ steps.meta.outputs.cachy_tag }}` (`${{ steps.meta.outputs.scheduler }}` scheduler, `amd64`).
 
-            ### 📦 Included Packages:
-            - `linux-image-*.deb` - Main Linux Kernel Image
-            - `linux-headers-*.deb` - Kernel Headers (Required for DKMS/NVIDIA drivers)
-            - `linux-libc-dev_*.deb` - C library headers
+            ### Packages
+            - `linux-image-*.deb` — Kernel image
+            - `linux-headers-*.deb` — Kernel headers (cho DKMS / NVIDIA driver)
+            - `linux-libc-dev_*.deb` — Userspace C headers (không cần cài trên máy thông thường)
 
-            ### 📥 Quick Installation on Debian:
+            ### Cài đặt trên Debian
+            Tải `linux-image-*.deb` và `linux-headers-*.deb` vào một thư mục riêng rồi chạy:
             ```bash
-            sudo dpkg -i linux-image-*.deb linux-headers-*.deb
-            sudo update-grub
+            sudo apt install ./linux-image-*.deb ./linux-headers-*.deb
             sudo reboot
             ```
+
+            > Lưu ý: Kernel tự build không có chữ ký Secure Boot — cần tắt Secure Boot hoặc tự ký (MOK) trước khi boot.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

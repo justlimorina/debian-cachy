@@ -1,55 +1,50 @@
-# Debian CachyOS Kernel Automator 🚀
+# debian-cachy
 
-Dự án tự động tải **Mã nguồn CachyOS Linux Kernel** từ bản release chính thức của `CachyOS/linux`, áp dụng cấu hình chuẩn từ `CachyOS/linux-cachyos` (tuỳ chọn patch **BORE Scheduler**, **BBRv3**, **1000Hz**), đóng gói thành các file `.deb` cho **Debian** bằng **GitHub Actions**, và phát hành lên **GitHub Releases**.
+Tự động build kernel [CachyOS](https://github.com/CachyOS/linux) thành gói `.deb` cho Debian (`amd64`) bằng GitHub Actions và phát hành qua [Releases](../../releases).
 
----
+## Thông số bản build
 
-## 📌 Cách hoạt động
+- **Kiến trúc:** `amd64` (`x86_64` generic, biên dịch bằng GCC)
+- **Mã nguồn:** bản release ổn định mới nhất từ `CachyOS/linux` + config chuẩn từ `CachyOS/linux-cachyos`
+- **CPU Scheduler:** `bore` (mặc định, áp patch từ `CachyOS/kernel-patches`) hoặc `eevdf`
+- **Tối ưu bật sẵn:** `CONFIG_CACHY`, `1000Hz`, TCP `BBR` + `fq`
+- **Tắt để build gọn trên CI:** `RUST`, `DEBUG_INFO`, `BTF`
 
-```mermaid
-graph TD
-    A[CachyOS/linux Release Tarball] --> C[Biên dịch Kernel trên GitHub Actions]
-    B[CachyOS Config & BORE Patch] --> C
-    C -->|make bindeb-pkg| D[Tạo gói .deb]
-    D -->|Auto Publish| E[GitHub Release .deb]
-    E -->|Download & Install| F[Debian OS]
-```
+## Cài đặt trên Debian
 
----
-
-## ⚡ Cách kích hoạt Build tự động trên GitHub
-
-1. Push thay đổi lên GitHub Repository của bạn:
+1. Vào tab **Releases**, tải hai file `linux-image-*.deb` và `linux-headers-*.deb` vào một thư mục trống (không cần tải/cài `linux-libc-dev_*.deb` trên máy dùng bình thường).
+2. Cài đặt và khởi động lại:
    ```bash
-   git add .
-   git commit -m "Fix kernel build source, config, and packaging"
-   git push
+   sudo apt install ./linux-image-*.deb ./linux-headers-*.deb
+   sudo reboot
+   ```
+3. Kiểm tra sau khi boot:
+   ```bash
+   uname -r
    ```
 
-2. Truy cập GitHub Repository -> tab **Actions** -> chọn **Build Debian CachyOS Kernel**.
+> **Lưu ý Secure Boot:** Kernel tự build không có chữ ký Microsoft/Debian. Nếu máy đang bật Secure Boot, cần tắt trong BIOS/UEFI hoặc tự ký (MOK) trước khi khởi động vào kernel mới.
 
-3. Nhấn **Run workflow** và điền các thông số:
-   - **CachyOS/linux release tag**: Để trống để tự lấy bản ổn định mới nhất, hoặc điền tag cụ thể (vd: `cachyos-7.3.8-1`).
-   - **CPU Scheduler**: `bore` hoặc `eevdf`.
-   - **Kernel Suffix**: `-cachyos`.
+## Gỡ cài đặt (Rollback)
 
-4. Nhấn **Run workflow** và chờ GitHub Actions đóng gói (hoặc để cron chạy tự động mỗi Chủ Nhật nếu có bản mới).
-
----
-
-## 📥 Cách cài đặt trên Debian
-
-Sau khi GitHub Actions build hoàn tất, truy cập tab **Releases** để tải các file `.deb` về:
-
+Nếu kernel mới gặp lỗi, chọn kernel Debian cũ trong menu GRUB rồi gỡ:
 ```bash
-cd ~/Downloads
-sudo dpkg -i linux-image-*.deb linux-headers-*.deb
-sudo update-grub
-sudo reboot
+sudo apt remove 'linux-image-*-cachyos' 'linux-headers-*-cachyos'
 ```
 
-Kiểm tra kernel sau khi reboot:
+## Tự build
+
+### Trên GitHub Actions
+1. Fork repo này và bật **Actions**.
+2. Vào tab **Actions** -> **Build Debian CachyOS Kernel** -> **Run workflow**:
+   - `cachy_tag`: để trống để tự lấy bản ổn định mới nhất, hoặc điền tag cụ thể (vd `cachyos-7.3.8-1`).
+   - `scheduler`: `bore` hoặc `eevdf`.
+   - `localversion`: hậu tố phiên bản (mặc định `-cachyos`).
+3. Thời gian build khoảng 1–1.5 giờ trên runner `ubuntu-latest`. Cron tự động chạy mỗi Chủ Nhật (`00:00 UTC`) và tự bỏ qua nếu bản mới nhất đã được release.
+
+### Trên máy local (Debian / Ubuntu)
 ```bash
-uname -r
-# Kết quả sẽ có dạng: 7.3.8-cachyos
+./scripts/build.sh [cachy_tag] [scheduler] [localversion]
+# Ví dụ:
+./scripts/build.sh "" bore -cachyos
 ```
